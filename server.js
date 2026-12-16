@@ -4,28 +4,23 @@ const { Server } = require('socket.io');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { cors: { origin: "*" } });
 
-app.use(express.json());
-
-// 1. የአድሚን ሚስጥራዊ ቁልፍ (Admin Password)
 const ADMIN_PASS = "Admin1234";
+const CARD_PRICE = 10;
 
-// 2. የተጫዋቾች እና የጨዋታ መረጃ
-const users = {};
+let players = {};
 let gameState = {
-  status: 'WAITING', // WAITING, PLAYING, ENDED
-  drawnNumbers: [],
+  status: 'waiting', // waiting, playing, ended
+  calledNumbers: [],
+  currentNumber: null,
   pot: 0,
   winner: null
 };
 
-const TICKET_PRICE = 10;
-const HOUSE_FEE_PERCENT = 0.20; // 20% የቤት ኮሚሽን
 let drawInterval = null;
 
-// የቢንጎ ካርድ መፍጠሪያ (5x5)
-function generateCard() {
+function generateBingoCard() {
   const ranges = [
     [1, 15],   // B
     [16, 30],  // I
@@ -33,404 +28,436 @@ function generateCard() {
     [46, 60],  // G
     [61, 75]   // O
   ];
-  const card = Array.from({ length: 5 }, () => Array(5).fill(0));
+  const card = [];
   for (let col = 0; col < 5; col++) {
     const [min, max] = ranges[col];
-    const pool = [];
-    for (let n = min; n <= max; n++) pool.push(n);
-    for (let row = 0; row < 5; row++) {
-      if (col === 2 && row === 2) {
-        card[row][col] = 'FREE';
+    const nums = [];
+    while (nums.length < 5) {
+      const r = Math.floor(Math.random() * (max - min + 1)) + min;
+      if (!nums.includes(r)) nums.push(r);
+    }
+    card.push(nums);
+  }
+  const grid = [];
+  for (let row = 0; row < 5; row++) {
+    const rowArr = [];
+    for (let col = 0; col < 5; col++) {
+      if (row === 2 && col === 2) {
+        rowArr.push({ num: 'FREE', marked: true });
       } else {
-        const idx = Math.floor(Math.random() * pool.length);
-        card[row][col] = pool.splice(idx, 1)[0];
+        rowArr.push({ num: card[col][row], marked: false });
       }
     }
+    grid.push(rowArr);
   }
-  return card;
+  return grid;
 }
 
-// አሸናፊነት ማረጋገጫ
-function checkWin(card, drawn) {
-  const isMarked = (val) => val === 'FREE' || drawn.includes(val);
-
-  // ረድፎች (Rows) እና አምዶች (Columns)
-  for (let i = 0; i < 5; i++) {
-    if (card[i].every(isMarked)) return true;
-    if ([0, 1, 2, 3, 4].every(r => isMarked(card[r][i]))) return true;
+function checkWin(card) {
+  for (let r = 0; r < 5; r++) {
+    if (card[r].every(c => c.marked)) return true;
   }
-  // ሰያፍ (Diagonals)
-  if ([0, 1, 2, 3, 4].every(i => isMarked(card[i][i]))) return true;
-  if ([0, 1, 2, 3, 4].every(i => isMarked(card[i][4 - i]))) return true;
-
+  for (let c = 0; c < 5; c++) {
+    if ([0, 1, 2, 3, 4].every(r => card[r][c].marked)) return true;
+  }
+  if ([0, 1, 2, 3, 4].every(i => card[i][i].marked)) return true;
+  if ([0, 1, 2, 3, 4].every(i => card[i][4 - i].marked)) return true;
   return false;
 }
 
-// ቁጥር ማውጣት መጀመሪያ
-function startGameLoop() {
+function getLetter(num) {
+  if (num <= 15) return 'B-' + num;
+  if (num <= 30) return 'I-' + num;
+  if (num <= 45) return 'N-' + num;
+  if (num <= 60) return 'G-' + num;
+  return 'O-' + num;
+}
+
+function startDrawing() {
   if (drawInterval) clearInterval(drawInterval);
-  gameState.status = 'PLAYING';
-  gameState.drawnNumbers = [];
+  gameState.status = 'playing';
+  gameState.calledNumbers = [];
+  gameState.currentNumber = null;
   gameState.winner = null;
   io.emit('gameState', gameState);
 
   drawInterval = setInterval(() => {
-    if (gameState.status !== 'PLAYING') {
+    if (gameState.status !== 'playing') {
       clearInterval(drawInterval);
       return;
     }
-    if (gameState.drawnNumbers.length >= 75) {
-      gameState.status = 'ENDED';
+    if (gameState.calledNumbers.length >= 75) {
+      gameState.status = 'ended';
+      clearInterval(drawInterval);
       io.emit('gameState', gameState);
-      clearInterval(drawInterval);
-      setTimeout(resetGame, 5000);
       return;
     }
-    let num;
+    let nextNum;
     do {
-      num = Math.floor(Math.random() * 75) + 1;
-    } while (gameState.drawnNumbers.includes(num));
+      nextNum = Math.floor(Math.random() * 75) + 1;
+    } while (gameState.calledNumbers.includes(nextNum));
 
-    gameState.drawnNumbers.push(num);
-    io.emit('numberDrawn', { num, drawnNumbers: gameState.drawnNumbers });
+    gameState.calledNumbers.push(nextNum);
+    gameState.currentNumber = getLetter(nextNum);
+    io.emit('numberCalled', {
+      num: nextNum,
+      label: gameState.currentNumber,
+      calledNumbers: gameState.calledNumbers
+    });
   }, 3500);
 }
 
-function resetGame() {
-  gameState = {
-    status: 'WAITING',
-    drawnNumbers: [],
-    pot: 0,
-    winner: null
-  };
-  Object.values(users).forEach(u => { u.card = null; });
-  io.emit('gameReset', gameState);
-}
-
-// Socket.io ግንኙነት
-io.on('connection', (socket) => {
-  socket.on('register', ({ userId, name }) => {
-    const id = String(userId || socket.id);
-    if (!users[id]) {
-      users[id] = { id, name: name || 'ተጫዋች', balance: 50, card: null }; // ለሙከራ 50 ብር ቦነስ
-    }
-    socket.userId = id;
-    socket.emit('init', { user: users[id], gameState });
-  });
-
-  socket.on('buyCard', () => {
-    const user = users[socket.userId];
-    if (!user) return;
-    if (gameState.status !== 'WAITING') {
-      return socket.emit('errorMsg', 'ጨዋታው ተጀምሯል! ቀጣዩን ዙር ይጠብቁ።');
-    }
-    if (user.card) {
-      return socket.emit('errorMsg', 'አስቀድመው ካርድ ገዝተዋል!');
-    }
-    if (user.balance < TICKET_PRICE) {
-      return socket.emit('errorMsg', 'በቂ ሂሳብ የለዎትም! እባክዎ ገንዘብ ያስገቡ።');
-    }
-
-    user.balance -= TICKET_PRICE;
-    user.card = generateCard();
-    gameState.pot += Math.floor(TICKET_PRICE * (1 - HOUSE_FEE_PERCENT));
-
-    socket.emit('cardBought', { card: user.card, balance: user.balance });
-    io.emit('gameState', gameState);
-
-    const activePlayers = Object.values(users).filter(u => u.card !== null).length;
-    if (activePlayers >= 1 && gameState.status === 'WAITING') {
-      setTimeout(() => {
-        if (gameState.status === 'WAITING') startGameLoop();
-      }, 5000);
-    }
-  });
-
-  socket.on('claimBingo', () => {
-    const user = users[socket.userId];
-    if (!user || !user.card || gameState.status !== 'PLAYING') return;
-
-    if (checkWin(user.card, gameState.drawnNumbers)) {
-      gameState.status = 'ENDED';
-      gameState.winner = user.name;
-      user.balance += gameState.pot;
-      clearInterval(drawInterval);
-
-      io.emit('bingoWinner', {
-        winner: user.name,
-        prize: gameState.pot,
-        winnerId: user.id,
-        newBalance: user.balance
-      });
-      setTimeout(resetGame, 6000);
-    } else {
-      socket.emit('errorMsg', 'ገና ቢንጎ አልሞላም! ቁጥሮቹን በትክክል ያረጋግጡ።');
-    }
-  });
-
-  // አድሚን ትዕዛዞች
-  socket.on('adminGetUsers', ({ pass }) => {
-    if (pass !== ADMIN_PASS) return socket.emit('errorMsg', 'የተሳሳተ የአድሚን ፓስወርድ!');
-    socket.emit('adminUsersList', Object.values(users));
-  });
-
-  socket.on('adminUpdateBalance', ({ pass, targetId, amount }) => {
-    if (pass !== ADMIN_PASS) return socket.emit('errorMsg', 'የተሳሳተ የአድሚን ፓስወርድ!');
-    if (users[targetId]) {
-      users[targetId].balance += Number(amount);
-      if (users[targetId].balance < 0) users[targetId].balance = 0;
-      io.emit('balanceUpdated', { userId: targetId, balance: users[targetId].balance });
-      socket.emit('adminUsersList', Object.values(users));
-    }
+app.get('/manifest.json', (req, res) => {
+  res.json({
+    name: "Holy Bingo",
+    short_name: "Holy Bingo",
+    start_url: "/",
+    display: "standalone",
+    background_color: "#0f172a",
+    theme_color: "#0f172a",
+    icons: [
+      {
+        src: "https://cdn-icons-png.flaticon.com/512/805/805404.png",
+        sizes: "512x512",
+        type: "image/png"
+      }
+    ]
   });
 });
 
-// ዋናው የጨዋታ ገጽ (HTML/CSS/JS)
 app.get('/', (req, res) => {
   res.send(`<!DOCTYPE html>
 <html lang="am">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Holy Bingo 🎱</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Holy Bingo</title>
   <script src="/socket.io/socket.io.js"></script>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
-    body { background: #0f172a; color: #f8fafc; padding: 14px; display: flex; justify-content: center; }
-    .container { width: 100%; max-width: 420px; }
-    .header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; padding: 12px 16px; border-radius: 14px; margin-bottom: 12px; }
-    .title { font-size: 20px; font-weight: 800; color: #fbbf24; }
-    .balance-box { background: #064e3b; color: #34d399; padding: 6px 12px; border-radius: 10px; font-weight: 700; font-size: 14px; }
-    .status-card { background: linear-gradient(135deg, #1e293b, #334155); padding: 16px; border-radius: 16px; text-align: center; margin-bottom: 14px; border: 1px solid #475569; }
-    .pot { font-size: 22px; font-weight: 900; color: #fbbf24; margin-bottom: 6px; }
-    .current-ball { width: 64px; height: 64px; border-radius: 50%; background: radial-gradient(circle at 30% 30%, #fde047, #ca8a04); color: #0f172a; font-size: 26px; font-weight: 900; display: flex; align-items: center; justify-content: center; margin: 10px auto; box-shadow: 0 0 20px rgba(250, 204, 21, 0.4); }
-    .recent-balls { display: flex; gap: 6px; justify-content: center; margin-top: 8px; flex-wrap: wrap; }
-    .mini-ball { background: #334155; color: #e2e8f0; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
-    .bingo-header { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 6px; }
-    .bingo-header div { background: #fbbf24; color: #0f172a; text-align: center; font-weight: 900; padding: 8px 0; border-radius: 8px; font-size: 18px; }
-    .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; background: #1e293b; padding: 10px; border-radius: 14px; margin-bottom: 14px; }
-    .cell { aspect-ratio: 1; background: #0f172a; border: 2px solid #334155; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 800; cursor: pointer; transition: 0.15s; user-select: none; }
-    .cell.marked { background: #10b981; color: #0f172a; border-color: #34d399; transform: scale(0.96); }
-    .cell.free { background: #f59e0b; color: #0f172a; border-color: #fbbf24; font-size: 13px; }
-    .btn { width: 100%; padding: 14px; border: none; border-radius: 12px; font-size: 16px; font-weight: 800; cursor: pointer; margin-bottom: 10px; }
-    .btn-primary { background: #2563eb; color: white; }
-    .btn-bingo { background: linear-gradient(90deg, #10b981, #059669); color: white; font-size: 20px; box-shadow: 0 4px 15px rgba(16, 185, 129, 0.4); }
-    .btn-secondary { background: #334155; color: #e2e8f0; font-size: 14px; padding: 10px; }
-    .toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); background: #ef4444; color: white; padding: 10px 18px; border-radius: 10px; font-weight: 700; display: none; z-index: 99; text-align: center; }
-    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); justify-content: center; align-items: center; padding: 16px; z-index: 50; }
-    .modal-content { background: #1e293b; border-radius: 16px; padding: 18px; width: 100%; max-width: 380px; max-height: 85vh; overflow-y: auto; }
-    input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: white; margin-bottom: 10px; }
-    .user-row { display: flex; justify-content: space-between; align-items: center; background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; padding: 12px; display: flex; flex-direction: column; align-items: center; }
+    .container { width: 100%; max-width: 440px; }
+    .header { background: #1e293b; padding: 14px; border-radius: 14px; display: flex; justify-content: space-between; align-items: center; border: 1px solid #334155; margin-bottom: 12px; }
+    .brand { font-size: 20px; font-weight: 800; color: #facc15; display: flex; align-items: center; gap: 8px; }
+    .pid { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+    .balance { background: #065f46; color: #6ee7b7; padding: 8px 14px; border-radius: 10px; font-weight: 700; font-size: 15px; border: 1px solid #10b981; }
+    .board { background: #1e293b; padding: 16px; border-radius: 16px; text-align: center; border: 1px solid #334155; margin-bottom: 12px; }
+    .pot { font-size: 22px; font-weight: 800; color: #fbbf24; margin-bottom: 6px; }
+    .status { font-size: 14px; color: #cbd5e1; margin-bottom: 12px; }
+    .ball { width: 84px; height: 84px; border-radius: 50%; background: radial-gradient(circle at 30% 30%, #fde047, #ca8a04); color: #0f172a; font-size: 24px; font-weight: 900; display: flex; align-items: center; justify-content: center; margin: 0 auto 10px; box-shadow: 0 0 20px rgba(250, 204, 21, 0.4); }
+    .bingo-letters { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 8px; }
+    .letter { background: #facc15; color: #0f172a; font-weight: 900; padding: 8px 0; border-radius: 8px; text-align: center; font-size: 18px; }
+    .card-box { background: #1e293b; padding: 12px; border-radius: 14px; border: 1px solid #334155; margin-bottom: 12px; min-height: 180px; display: flex; align-items: center; justify-content: center; }
+    .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; width: 100%; }
+    .cell { background: #334155; border: none; color: #fff; font-size: 17px; font-weight: 700; padding: 14px 0; border-radius: 8px; cursor: pointer; }
+    .cell.marked { background: #16a34a; color: #fff; box-shadow: inset 0 0 8px rgba(0,0,0,0.4); }
+    .cell.free { background: #eab308; color: #0f172a; font-size: 13px; }
+    .btn { width: 100%; padding: 14px; border: none; border-radius: 12px; font-size: 16px; font-weight: 700; cursor: pointer; margin-bottom: 10px; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-bingo { background: #dc2626; color: #fff; font-size: 20px; animation: pulse 1.2s infinite; }
+    .row-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btn-sec { background: #334155; color: #f8fafc; padding: 12px; border: none; border-radius: 12px; font-weight: 700; font-size: 14px; cursor: pointer; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); align-items: center; justify-content: center; padding: 16px; z-index: 999; }
+    .modal.active { display: flex; }
+    .modal-box { background: #1e293b; border: 1px solid #475569; border-radius: 16px; padding: 18px; width: 100%; max-width: 400px; max-height: 85vh; overflow-y: auto; }
+    input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #fff; margin-bottom: 10px; font-size: 15px; }
+    .player-item { background: #0f172a; padding: 10px; border-radius: 10px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+    @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
   </style>
 </head>
 <body>
-  <div id="toast" class="toast"></div>
   <div class="container">
     <div class="header">
-      <div class="title">🎱 HOLY BINGO</div>
-      <div class="balance-box">ሂሳብ: <span id="balance">0</span> ብር</div>
-    </div>
-
-    <div class="status-card">
-      <div class="pot">🏆 ደራሽ: <span id="pot">0</span> ብር</div>
-      <div id="statusText" style="font-size:13px; color:#cbd5e1;">ጨዋታው እስኪጀመር ይጠብቁ...</div>
-      <div class="current-ball" id="currentBall">--</div>
-      <div class="recent-balls" id="recentBalls"></div>
-    </div>
-
-    <div class="bingo-header">
-      <div>B</div><div>I</div><div>N</div><div>G</div><div>O</div>
-    </div>
-    <div class="grid" id="cardGrid">
-      <div style="grid-column: span 5; text-align:center; padding:40px 10px; color:#94a3b8;">
-        ለመጫወት ከታች "ካርድ ግዛ (10 ብር)" የሚለውን ይጫኑ!
+      <div>
+        <div class="brand">🎱 HOLY BINGO</div>
+        <div class="pid" id="playerIdText">ID: በመገናኘት ላይ...</div>
       </div>
+      <div class="balance" id="balanceText">ሂሳብ: 0 ብር</div>
     </div>
 
-    <button id="buyBtn" class="btn btn-primary" onclick="buyCard()">🎟️ ካርድ ግዛ (10 ብር)</button>
-    <button id="bingoBtn" class="btn btn-bingo" style="display:none;" onclick="claimBingo()">🎉 BINGO! (አሸንፌያለሁ)</button>
-    
-    <div style="display:flex; gap:8px;">
-      <button class="btn btn-secondary" onclick="openDeposit()">💰 ገንዘብ አስገባ / አውጣ</button>
-      <button class="btn btn-secondary" onclick="openAdmin()">🔐 Admin</button>
+    <div class="board">
+      <div class="pot" id="potText">🏆 ደራሽ: 0 ብር</div>
+      <div class="status" id="statusText">ጨዋታው እስኪጀመር ይጠብቁ...</div>
+      <div class="ball" id="currentBall">--</div>
+      <div id="recentBalls" style="font-size:12px; color:#94a3b8;"></div>
+    </div>
+
+    <div class="bingo-letters">
+      <div class="letter">B</div><div class="letter">I</div><div class="letter">N</div><div class="letter">G</div><div class="letter">O</div>
+    </div>
+
+    <div class="card-box" id="cardContainer">
+      <div style="color:#94a3b8; text-align:center;">ለመጫወት ከታች "ካርድ ግዛ (10 ብር)" የሚለውን ይጫኑ!</div>
+    </div>
+
+    <button class="btn btn-bingo" id="bingoBtn" style="display:none;" onclick="claimBingo()">🎉 BINGO! (አሸንፌያለሁ)</button>
+    <button class="btn btn-primary" onclick="buyCard()">🎟️ ካርድ ግዛ (10 ብር)</button>
+
+    <div class="row-btns">
+      <button class="btn-sec" onclick="openModal('walletModal')">💰 ገንዘብ አስገባ / አውጣ</button>
+      <button class="btn-sec" onclick="openModal('adminModal')">🔐 Admin</button>
     </div>
   </div>
 
-  <div id="depositModal" class="modal">
-    <div class="modal-content">
-      <h3 style="margin-bottom:10px; color:#fbbf24;">💰 ገንዘብ ማስገቢያ / ማውጫ</h3>
-      <p style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">
-        ገንዘብ ለማስገባት በቴሌብር ወይም በCBE ካስተላለፉ በኋላ የክፍያ ደረሰኙን ለአድሚኑ በቴሌግራም ይላኩ።
-      </p>
-      <p style="font-size:13px; background:#0f172a; padding:10px; border-radius:8px; margin-bottom:12px;">
-        📱 <b>Telebirr:</b> 09XXXXXXXX<br/>
-        🏦 <b>CBE:</b> 1000XXXXXXXXX<br/>
-        🆔 <b>የእርስዎ መለያ (ID):</b> <span id="myIdText"></span>
-      </p>
-      <button class="btn btn-secondary" onclick="closeModals()">ዝጋ</button>
+  <!-- Wallet Modal -->
+  <div class="modal" id="walletModal">
+    <div class="modal-box">
+      <h3 style="margin-top:0; color:#facc15;">💰 ገንዘብ አስገባ / አውጣ</h3>
+      <p style="font-size:14px; color:#cbd5e1;">የእርስዎ መለያ ID: <strong id="walletPid" style="color:#38bdf8;">---</strong></p>
+      <p style="font-size:13px; color:#94a3b8;">ሂሳብ ለመሙላት ወይም ለማውጣት የእርስዎን ID ለAdmin ይላኩ። (Telebirr / CBE)</p>
+      <button class="btn btn-primary" onclick="closeModal('walletModal')">ዝጋ</button>
     </div>
   </div>
 
-  <div id="adminModal" class="modal">
-    <div class="modal-content">
-      <h3 style="margin-bottom:10px; color:#34d399;">🔐 የአድሚን ፓነል</h3>
-      <input type="password" id="adminPassInput" placeholder="የአድሚን ፓስወርድ ያስገቡ..." />
-      <button class="btn btn-primary" onclick="loadAdminUsers()">ተጫዋቾችን አሳይ</button>
-      <div id="adminUsersContainer"></div>
-      <button class="btn btn-secondary" onclick="closeModals()">ዝጋ</button>
+  <!-- Admin Modal -->
+  <div class="modal" id="adminModal">
+    <div class="modal-box">
+      <h3 style="margin-top:0; color:#facc15;">🔐 Admin መቆጣጠሪያ</h3>
+      <div id="adminLoginSection">
+        <input type="password" id="adminPassInput" placeholder="የAdmin ሚስጥር ቁጥር ያስገቡ" />
+        <button class="btn btn-primary" onclick="adminLogin()">ግባ</button>
+      </div>
+      <div id="adminPanel" style="display:none;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+          <button class="btn btn-primary" style="margin:0; background:#16a34a;" onclick="adminAction('start')">▶️ ጨዋታ ጀምር</button>
+          <button class="btn btn-primary" style="margin:0; background:#dc2626;" onclick="adminAction('reset')">🔄 አዲስ ዙር</button>
+        </div>
+        <h4 style="margin:8px 0;">ተጫዋቾች እና ሂሳብ መሙያ</h4>
+        <div id="playersList"></div>
+      </div>
+      <button class="btn-sec" style="width:100%; margin-top:8px;" onclick="closeModal('adminModal')">ዝጋ</button>
     </div>
   </div>
 
   <script>
-    const socket = io();
-    const tg = window.Telegram && window.Telegram.WebApp;
-    if (tg) tg.expand();
-
-    let myId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? String(tg.initDataUnsafe.user.id) : localStorage.getItem('bingo_uid');
+    var socket = io();
+    var myId = localStorage.getItem('holy_bingo_id');
     if (!myId) {
-      myId = 'USR-' + Math.floor(100000 + Math.random() * 900000);
-      localStorage.setItem('bingo_uid', myId);
+      myId = 'HB-' + Math.floor(1000 + Math.random() * 9000);
+      localStorage.setItem('holy_bingo_id', myId);
     }
-    const myName = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) ? tg.initDataUnsafe.user.first_name : 'ተጫዋች_' + myId.slice(-4);
-    document.getElementById('myIdText').innerText = myId;
+    document.getElementById('playerIdText').innerText = 'ID: ' + myId;
+    document.getElementById('walletPid').innerText = myId;
 
-    let myCard = null;
-    let markedCells = new Set(['2-2']);
+    var myCard = null;
+    var calledList = [];
+    var adminPassword = '';
 
-    function showToast(msg, color = '#ef4444') {
-      const t = document.getElementById('toast');
-      t.style.background = color;
-      t.innerText = msg;
-      t.style.display = 'block';
-      setTimeout(() => t.style.display = 'none', 3500);
-    }
+    socket.on('connect', function() {
+      socket.emit('registerPlayer', myId);
+    });
 
-    socket.emit('register', { userId: myId, name: myName });
-
-    socket.on('init', ({ user, gameState }) => {
-      document.getElementById('balance').innerText = user.balance;
-      updateGameUI(gameState);
-      if (user.card) {
-        myCard = user.card;
+    socket.on('playerData', function(data) {
+      document.getElementById('balanceText').innerText = 'ሂሳብ: ' + data.balance + ' ብር';
+      if (data.card) {
+        myCard = data.card;
         renderCard();
+      } else {
+        myCard = null;
+        document.getElementById('cardContainer').innerHTML = '<div style="color:#94a3b8; text-align:center;">ለመጫወት ከታች "ካርድ ግዛ (10 ብር)" የሚለውን ይጫኑ!</div>';
+        document.getElementById('bingoBtn').style.display = 'none';
       }
     });
 
-    socket.on('gameState', updateGameUI);
-
-    socket.on('cardBought', ({ card, balance }) => {
-      myCard = card;
-      markedCells = new Set(['2-2']);
-      document.getElementById('balance').innerText = balance;
-      document.getElementById('buyBtn').style.display = 'none';
-      document.getElementById('bingoBtn').style.display = 'block';
-      renderCard();
-      showToast('ካርድ በተሳካ ሁኔታ ተገዝቷል!', '#10b981');
-    });
-
-    socket.on('numberDrawn', ({ num, drawnNumbers }) => {
-      document.getElementById('currentBall').innerText = getLetter(num) + '-' + num;
-      const recent = drawnNumbers.slice(-6).reverse();
-      document.getElementById('recentBalls').innerHTML = recent.map(n => '<div class="mini-ball">' + n + '</div>').join('');
-    });
-
-    socket.on('bingoWinner', ({ winner, prize, winnerId, newBalance }) => {
-      showToast('🎉 ' + winner + ' ' + prize + ' ብር አሸንፏል!', '#10b981');
-      if (winnerId === myId) document.getElementById('balance').innerText = newBalance;
-    });
-
-    socket.on('gameReset', (state) => {
-      myCard = null;
-      markedCells = new Set(['2-2']);
-      document.getElementById('buyBtn').style.display = 'block';
-      document.getElementById('bingoBtn').style.display = 'none';
-      document.getElementById('currentBall').innerText = '--';
-      document.getElementById('recentBalls').innerHTML = '';
-      document.getElementById('cardGrid').innerHTML = '<div style="grid-column: span 5; text-align:center; padding:40px 10px; color:#94a3b8;">አዲስ ዙር! "ካርድ ግዛ" የሚለውን ይጫኑ።</div>';
-      updateGameUI(state);
-    });
-
-    socket.on('balanceUpdated', ({ userId, balance }) => {
-      if (userId === myId) {
-        document.getElementById('balance').innerText = balance;
-        showToast('ሂሳብዎ ተሻሽሏል: ' + balance + ' ብር', '#10b981');
+    socket.on('gameState', function(state) {
+      document.getElementById('potText').innerText = '🏆 ደራሽ: ' + state.pot + ' ብር';
+      calledList = state.calledNumbers || [];
+      if (state.status === 'waiting') {
+        document.getElementById('statusText').innerText = 'ጨዋታው እስኪጀመር ይጠብቁ...';
+        document.getElementById('currentBall').innerText = '--';
+        document.getElementById('recentBalls').innerText = '';
+      } else if (state.status === 'playing') {
+        document.getElementById('statusText').innerText = 'ጨዋታው ተጀምሯል! ቁጥሮች እየወጡ ነው...';
+        if (state.currentNumber) document.getElementById('currentBall').innerText = state.currentNumber;
+      } else if (state.status === 'ended') {
+        document.getElementById('statusText').innerText = state.winner ? ('🎉 አሸናፊ: ' + state.winner) : 'ጨዋታው አልቋል!';
       }
     });
 
-    socket.on('errorMsg', (msg) => showToast(msg));
+    socket.on('numberCalled', function(data) {
+      calledList = data.calledNumbers;
+      document.getElementById('currentBall').innerText = data.label;
+      var last5 = calledList.slice(-5).join(', ');
+      document.getElementById('recentBalls').innerText = 'የወጡ ቁጥሮች (' + calledList.length + '/75): ' + last5;
+    });
 
-    function getLetter(n) {
-      if (n <= 15) return 'B';
-      if (n <= 30) return 'I';
-      if (n <= 45) return 'N';
-      if (n <= 60) return 'G';
-      return 'O';
-    }
+    socket.on('msg', function(text) {
+      alert(text);
+    });
 
-    function updateGameUI(state) {
-      document.getElementById('pot').innerText = state.pot;
-      const st = document.getElementById('statusText');
-      if (state.status === 'WAITING') st.innerText = '⏳ ካርድ ይግዙ — ጨዋታው በጥቂት ሰከንዶች ይጀምራል';
-      else if (state.status === 'PLAYING') st.innerText = '🔥 ጨዋታው እየተካሄደ ነው...';
-      else st.innerText = '🏁 ጨዋታው ተጠናቋል! አዲስ ዙር እየተዘጋጀ ነው...';
-    }
+    socket.on('adminPlayers', function(list) {
+      var container = document.getElementById('playersList');
+      container.innerHTML = '';
+      Object.keys(list).forEach(function(id) {
+        var p = list[id];
+        var div = document.createElement('div');
+        div.className = 'player-item';
+        div.innerHTML = '<div><strong>' + id + '</strong><br/>ሂሳብ: ' + p.balance + ' ብር ' + (p.card ? '🎟️' : '') + '</div>' +
+          '<div><button onclick="addBalance(\\'' + id + '\\', 50)" style="background:#16a34a;color:#fff;border:none;padding:6px 8px;border-radius:6px;margin-right:4px;">+50</button>' +
+          '<button onclick="addBalance(\\'' + id + '\\', 100)" style="background:#2563eb;color:#fff;border:none;padding:6px 8px;border-radius:6px;">+100</button></div>';
+        container.appendChild(div);
+      });
+    });
 
     function renderCard() {
-      const grid = document.getElementById('cardGrid');
-      grid.innerHTML = '';
-      for (let r = 0; r < 5; r++) {
-        for (let c = 0; c < 5; c++) {
-          const val = myCard[r][c];
-          const key = r + '-' + c;
-          const div = document.createElement('div');
-          div.className = 'cell' + (val === 'FREE' ? ' free' : '') + (markedCells.has(key) ? ' marked' : '');
-          div.innerText = val;
-          div.onclick = () => {
-            if (val === 'FREE') return;
-            if (markedCells.has(key)) markedCells.delete(key);
-            else markedCells.add(key);
-            renderCard();
-          };
-          grid.appendChild(div);
+      if (!myCard) return;
+      var grid = document.createElement('div');
+      grid.className = 'grid';
+      for (var r = 0; r < 5; r++) {
+        for (var c = 0; c < 5; c++) {
+          (function(row, col) {
+            var cellData = myCard[row][col];
+            var btn = document.createElement('button');
+            btn.className = 'cell' + (cellData.marked ? ' marked' : '') + (cellData.num === 'FREE' ? ' free' : '');
+            btn.innerText = cellData.num;
+            btn.onclick = function() {
+              if (cellData.num === 'FREE') return;
+              socket.emit('markCell', { id: myId, row: row, col: col });
+            };
+            grid.appendChild(btn);
+          })(r, c);
         }
       }
+      var box = document.getElementById('cardContainer');
+      box.innerHTML = '';
+      box.appendChild(grid);
+      document.getElementById('bingoBtn').style.display = 'block';
     }
 
-    function buyCard() { socket.emit('buyCard'); }
-    function claimBingo() { socket.emit('claimBingo'); }
-    function openDeposit() { document.getElementById('depositModal').style.display = 'flex'; }
-    function openAdmin() { document.getElementById('adminModal').style.display = 'flex'; }
-    function closeModals() {
-      document.getElementById('depositModal').style.display = 'none';
-      document.getElementById('adminModal').style.display = 'none';
+    function buyCard() {
+      socket.emit('buyCard', myId);
     }
 
-    function loadAdminUsers() {
-      const pass = document.getElementById('adminPassInput').value;
-      socket.emit('adminGetUsers', { pass });
+    function claimBingo() {
+      socket.emit('claimBingo', myId);
     }
 
-    socket.on('adminUsersList', (list) => {
-      const pass = document.getElementById('adminPassInput').value;
-      const container = document.getElementById('adminUsersContainer');
-      container.innerHTML = list.map(u => 
-        '<div class="user-row">' +
-          '<div><b>' + u.name + '</b><br/><span style="color:#94a3b8">' + u.id + ' | ' + u.balance + ' ብር</span></div>' +
-          '<div>' +
-            '<button style="background:#10b981; border:none; padding:5px 8px; border-radius:6px; color:white; font-weight:bold; margin-right:4px;" onclick="updateBal(\'' + u.id + '\', 50, \'' + pass + '\')">+50</button>' +
-            '<button style="background:#ef4444; border:none; padding:5px 8px; border-radius:6px; color:white; font-weight:bold;" onclick="updateBal(\'' + u.id + '\', -50, \'' + pass + '\')">-50</button>' +
-          '</div>' +
-        '</div>'
-      ).join('');
-    });
+    function openModal(id) {
+      document.getElementById(id).className = 'modal active';
+    }
 
-    function updateBal(targetId, amount, pass) {
-      socket.emit('adminUpdateBalance', { pass, targetId, amount });
+    function closeModal(id) {
+      document.getElementById(id).className = 'modal';
+    }
+
+    function adminLogin() {
+      var pass = document.getElementById('adminPassInput').value;
+      socket.emit('adminAuth', pass, function(ok) {
+        if (ok) {
+          adminPassword = pass;
+          document.getElementById('adminLoginSection').style.display = 'none';
+          document.getElementById('adminPanel').style.display = 'block';
+        } else {
+          alert('የተሳሳተ የሚስጥር ቁጥር!');
+        }
+      });
+    }
+
+    function adminAction(type) {
+      socket.emit('adminAction', { pass: adminPassword, type: type });
+    }
+
+    function addBalance(targetId, amount) {
+      socket.emit('adminAddBalance', { pass: adminPassword, targetId: targetId, amount: amount });
     }
   </script>
 </body>
 </html>`);
+});
+
+io.on('connection', (socket) => {
+  socket.on('registerPlayer', (id) => {
+    if (!players[id]) {
+      players[id] = { balance: 0, card: null };
+    }
+    socket.playerId = id;
+    socket.emit('playerData', players[id]);
+    socket.emit('gameState', gameState);
+  });
+
+  socket.on('buyCard', (id) => {
+    if (!players[id]) return;
+    if (gameState.status === 'playing') {
+      socket.emit('msg', 'ጨዋታው ተጀምሯል! ቀጣዩ ዙር እስኪጀመር ይጠብቁ።');
+      return;
+    }
+    if (players[id].card) {
+      socket.emit('msg', 'ቀድሞውኑ ካርድ ገዝተዋል!');
+      return;
+    }
+    if (players[id].balance < CARD_PRICE) {
+      socket.emit('msg', 'በቂ ሂሳብ የለዎትም! እባክዎ ሂሳብ ይሙሉ።');
+      return;
+    }
+    players[id].balance -= CARD_PRICE;
+    players[id].card = generateBingoCard();
+    gameState.pot += CARD_PRICE;
+    socket.emit('playerData', players[id]);
+    io.emit('gameState', gameState);
+  });
+
+  socket.on('markCell', ({ id, row, col }) => {
+    const p = players[id];
+    if (!p || !p.card) return;
+    const cell = p.card[row][col];
+    if (cell.num === 'FREE') return;
+    if (!gameState.calledNumbers.includes(cell.num)) {
+      socket.emit('msg', 'ይህ ቁጥር (' + cell.num + ') ገና አልወጣም!');
+      return;
+    }
+    cell.marked = !cell.marked;
+    socket.emit('playerData', p);
+  });
+
+  socket.on('claimBingo', (id) => {
+    const p = players[id];
+    if (!p || !p.card || gameState.status !== 'playing') return;
+    if (checkWin(p.card)) {
+      gameState.status = 'ended';
+      gameState.winner = id + ' (' + gameState.pot + ' ብር አሸንፏል!)';
+      p.balance += gameState.pot;
+      gameState.pot = 0;
+      if (drawInterval) clearInterval(drawInterval);
+      socket.emit('playerData', p);
+      io.emit('gameState', gameState);
+      io.emit('msg', '🎉 እንኳን ደስ አለዎት! ' + id + ' ቢንጎ አሸንፏል!');
+    } else {
+      socket.emit('msg', 'ገና ቢንጎ አልሞላም! 5 ቁጥሮችን በአግድም፣ በቁመት ወይም በሰያፍ ይሙሉ።');
+    }
+  });
+
+  socket.on('adminAuth', (pass, cb) => {
+    if (pass === ADMIN_PASS) {
+      cb(true);
+      socket.emit('adminPlayers', players);
+    } else {
+      cb(false);
+    }
+  });
+
+  socket.on('adminAction', ({ pass, type }) => {
+    if (pass !== ADMIN_PASS) return;
+    if (type === 'start') {
+      startDrawing();
+    } else if (type === 'reset') {
+      if (drawInterval) clearInterval(drawInterval);
+      gameState = { status: 'waiting', calledNumbers: [], currentNumber: null, pot: 0, winner: null };
+      Object.keys(players).forEach(k => { players[k].card = null; });
+      io.emit('gameState', gameState);
+      io.emit('msg', 'አዲስ ዙር ተጀምሯል! ካርድ መግዛት ይችላሉ።');
+    }
+  });
+
+  socket.on('adminAddBalance', ({ pass, targetId, amount }) => {
+    if (pass !== ADMIN_PASS || !players[targetId]) return;
+    players[targetId].balance += amount;
+    socket.emit('adminPlayers', players);
+    io.emit('msg', 'ለተጫዋች ' + targetId + ' ' + amount + ' ብር ተሞልቷል!');
+  });
 });
 
 const PORT = process.env.PORT || 3000;
