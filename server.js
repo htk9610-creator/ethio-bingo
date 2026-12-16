@@ -178,7 +178,7 @@ io.on('connection', (socket) => {
         target.balance += Number(data.amount);
         if (target.balance < 0) target.balance = 0;
         socket.emit('adminUsersList', Object.values(users));
-        socket.emit('toast', `${target.name} ባላንስ ተስተካክሏል!`);
+        socket.emit('toast', target.name + ' ባላንስ ተስተካክሏል!');
         io.emit('refreshUserIfMatch', target);
       }
     }
@@ -383,15 +383,15 @@ app.get('/', (req, res) => {
 
     socket.on('adminUsersList', (list) => {
       const container = document.getElementById('adminUsersContainer');
-      container.innerHTML = list.map(u => `
-        <div class="user-row">
-          <div><b>${u.name}</b><br><span style="color:#94a3b8;">ID: ${u.id} | ${u.balance} ብር</span></div>
-          <div>
-            <button style="background:#10b981;border:none;padding:6px 10px;border-radius:8px;font-weight:700;" onclick="changeBal('${u.id}', 50)">+50</button>
-            <button style="background:#ef4444;color:white;border:none;padding:6px 10px;border-radius:8px;font-weight:700;" onclick="changeBal('${u.id}', -50)">-50</button>
-          </div>
-        </div>
-      `).join('');
+      container.innerHTML = list.map(u => 
+        '<div class="user-row">' +
+          '<div><b>' + u.name + '</b><br><span style="color:#94a3b8;">ID: ' + u.id + ' | ' + u.balance + ' ብር</span></div>' +
+          '<div>' +
+            '<button style="background:#10b981;border:none;padding:6px 10px;border-radius:8px;font-weight:700;" onclick="changeBal(\'' + u.id + '\', 50)">+50</button> ' +
+            '<button style="background:#ef4444;color:white;border:none;padding:6px 10px;border-radius:8px;font-weight:700;" onclick="changeBal(\'' + u.id + '\', -50)">-50</button>' +
+          '</div>' +
+        '</div>'
+      ).join('');
     });
 
     function changeBal(targetId, amount) {
@@ -412,4 +412,3 @@ app.get('/', (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log('Ethio Bingo running on port ' + PORT));
-  
