@@ -9,7 +9,7 @@ const io = new Server(server);
 app.use(express.json());
 
 // 1. የአድሚን ሚስጥራዊ ቁልፍ (Admin Password)
-const ADMIN_PASS = "admin1234";
+const ADMIN_PASS = "Admin1234";
 
 // 2. የተጫዋቾች እና የጨዋታ መረጃ
 const users = {};
@@ -191,7 +191,7 @@ app.get('/', (req, res) => {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Ethio Bingo 🎱</title>
+  <title>Holy Bingo 🎱</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="/socket.io/socket.io.js"></script>
   <style>
@@ -228,7 +228,7 @@ app.get('/', (req, res) => {
   <div class="container">
     <div class="header">
       <div>
-        <div class="title">🎱 ETHIO BINGO</div>
+        <div class="title">🎱 HOLY BINGO</div>
         <div id="userName" style="font-size: 12px; color: #94a3b8;">ID: ...</div>
       </div>
       <div class="balance-box" id="userBalance">0 ብር</div>
@@ -274,7 +274,7 @@ app.get('/', (req, res) => {
   <div id="adminModal" class="modal">
     <div class="modal-content">
       <h3 style="color:#fbbf24;">🔐 የአድሚን መቆጣጠሪያ</h3>
-      <input type="password" id="adminPassInput" placeholder="የአድሚን ፓስወርድ ያስገቡ (admin1234)" />
+      <input type="password" id="adminPassInput" placeholder="የአድሚን ፓስወርድ ያስገቡ (Admin1234)" />
       <button class="btn btn-primary" onclick="loadAdminUsers()">ተጫዋቾችን አሳይ</button>
       <div id="adminUsersContainer" style="margin-top:12px;"></div>
       <button class="btn btn-secondary" onclick="closeModals()">ዝጋ</button>
@@ -411,4 +411,5 @@ app.get('/', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log('Ethio Bingo running on port ' + PORT));
+server.listen(PORT, () => console.log('Holy Bingo running on port ' + PORT));
+      
